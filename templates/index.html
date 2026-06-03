@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>VTRACK — Object Detection Engine</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@300;500;700&display=swap" rel="stylesheet">
+<style>
+  /* ── Design tokens ── */
+  :root {
+    --bg:       #080c10;
+    --panel:    #0d1117;
+    --border:   #1c2a3a;
+    --accent:   #00e5ff;
+    --accent2:  #39ff14;
+    --warn:     #ff6b35;
+    --muted:    #3a4a5a;
+    --text:     #ccd6e0;
+    --dim:      #607080;
+    --mono:     'Share Tech Mono', monospace;
+    --body:     'Rajdhani', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--body);
+    font-size: 15px;
+    min-height: 100vh;
+    overflow: hidden;
+    user-select: none;
+  }
+
+  /* animated scanline overlay */
+  body::after {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,229,255,.015) 2px,
+      rgba(0,229,255,.015) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+
+  /* ── Layout grid ── */
+  .shell {
+    display: grid;
+    grid-template-rows: 48px 1fr;
+    grid-template-columns: 1fr 320px;
+    height: 100vh;
+    gap: 0;
+  }
+
+  /* ── Topbar ── */
+  .topbar {
+    grid-column: 1 / -1;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    padding: 0 20px;
+    gap: 24px;
+  }
+  .topbar-brand {
+    font-family: var(--mono);
+    font-size: 1.1rem;
+    color: var(--accent);
+    letter-spacing: 4px;
+    text-transform: uppercase;
+  }
+  .topbar-brand span { color: var(--accent2); }
+  .topbar-divider { width: 1px; height: 24px; background: var(--border); }
+  .status-pill {
+    display: flex; align-items: center; gap: 8px;
+    font-family: var(--mono); font-size: .75rem; color: var(--dim);
+  }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--muted);
+    transition: background .3s;
+  }
+  .dot.live { background: var(--accent2); box-shadow: 0 0 6px var(--accent2); animation: pulse 1.4s infinite; }
+  .dot.paused { background: var(--warn); }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+  .topbar-right { margin-left: auto; display: flex; gap: 12px; align-items: center; }
+  .badge {
+    font-family: var(--mono); font-size: .7rem;
+    padding: 3px 10px; border-radius: 2px;
+    border: 1px solid var(--border);
+    color: var(--dim);
+  }
+
+  /* ── Main video area ── */
+  .video-area {
+    position: relative;
+    background: #050709;
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden;
+    border-right: 1px solid var(--border);
+  }
+
+  /* corner brackets decoration */
+  .video-area::before, .video-area::after,
+  .corner-br, .corner-bl {
+    content: '';
+    position: absolute;
+    width: 24px; height: 24px;
+    border-color: var(--accent);
+    border-style: solid;
+    pointer-events: none;
+    opacity: .6;
+  }
+  .video-area::before { top: 16px; left: 16px; border-width: 2px 0 0 2px; }
+  .video-area::after  { top: 16px; right: 16px; border-width: 2px 2px 0 0; }
+  .corner-br { bottom: 16px; right: 16px; border-width: 0 2px 2px 0; }
+  .corner-bl { bottom: 16px; left: 16px;  border-width: 0 0 2px 2px; }
+
+  #stream-img {
+    max-width: 100%; max-height: 100%;
+    width: 100%; height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .idle-screen {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 16px;
+    color: var(--dim);
+    font-family: var(--mono);
+    font-size: .85rem;
+    letter-spacing: 2px;
+  }
+  .idle-screen svg { opacity: .25; }
+
+  /* ── Sidebar ── */
+  .sidebar {
+    display: flex; flex-direction: column;
+    overflow-y: auto;
+    background: var(--panel);
+    scrollbar-width: thin;
+    scrollbar-color: var(--muted) transparent;
+  }
+
+  .section {
+    padding: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .section-title {
+    font-family: var(--mono);
+    font-size: .68rem;
+    letter-spacing: 3px;
+    color: var(--accent);
+    text-transform: uppercase;
+    margin-bottom: 14px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .section-title::after {
+    content: '';
+    flex: 1; height: 1px; background: var(--border);
+  }
+
+  /* ── Telemetry grid ── */
+  .tele-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .tele-card {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 10px 12px;
+  }
+  .tele-label {
+    font-size: .65rem; font-family: var(--mono); color: var(--dim);
+    letter-spacing: 1px; text-transform: uppercase; margin-bottom: 4px;
+  }
+  .tele-value {
+    font-family: var(--mono);
+    font-size: 1.5rem;
+    color: var(--accent);
+    line-height: 1;
+  }
+  .tele-value.good  { color: var(--accent2); }
+  .tele-value.warn  { color: var(--warn); }
+  .tele-unit { font-size: .7rem; color: var(--dim); margin-left: 3px; }
+
+  /* ── Object list ── */
+  #obj-list { display: flex; flex-direction: column; gap: 6px; min-height: 24px; }
+  .obj-row {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--bg); border: 1px solid var(--border);
+    border-radius: 2px; padding: 6px 10px;
+    transition: border-color .2s;
+    animation: fadeIn .2s ease;
+  }
+  .obj-row:hover { border-color: var(--muted); }
+  @keyframes fadeIn { from{opacity:0;transform:translateY(-4px)} to{opacity:1;transform:none} }
+  .obj-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+  .obj-name { flex: 1; font-family: var(--mono); font-size: .78rem; color: var(--text); }
+  .obj-count {
+    font-family: var(--mono); font-size: .9rem;
+    color: var(--accent); font-weight: bold;
+  }
+  .empty-msg { font-family: var(--mono); font-size: .75rem; color: var(--muted);
+               text-align: center; padding: 8px 0; }
+
+  /* ── Controls ── */
+  .controls { display: flex; flex-direction: column; gap: 12px; }
+
+  .btn {
+    font-family: var(--mono); font-size: .78rem; letter-spacing: 2px;
+    padding: 9px 14px; border-radius: 2px; cursor: pointer;
+    border: 1px solid var(--border);
+    background: transparent; color: var(--text);
+    text-transform: uppercase;
+    transition: all .15s;
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+  }
+  .btn:hover   { border-color: var(--accent); color: var(--accent); }
+  .btn.primary { border-color: var(--accent2); color: var(--accent2); }
+  .btn.primary:hover { background: var(--accent2); color: var(--bg); }
+  .btn.danger  { border-color: var(--warn); color: var(--warn); }
+  .btn.danger:hover  { background: var(--warn); color: var(--bg); }
+
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+  .slider-group { display: flex; flex-direction: column; gap: 6px; }
+  .slider-header { display: flex; justify-content: space-between;
+                   font-family: var(--mono); font-size: .72rem; color: var(--dim); }
+  .slider-header span { color: var(--accent); }
+  input[type=range] {
+    -webkit-appearance: none; width: 100%; height: 4px;
+    background: var(--border); border-radius: 2px; outline: none;
+    cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--accent); border: 2px solid var(--bg);
+    box-shadow: 0 0 6px var(--accent);
+  }
+
+  .source-tabs { display: flex; gap: 0; border: 1px solid var(--border); border-radius: 2px; overflow: hidden; }
+  .source-tab {
+    flex: 1; padding: 7px; text-align: center;
+    font-family: var(--mono); font-size: .72rem; letter-spacing: 1px;
+    cursor: pointer; color: var(--dim);
+    background: transparent; border: none;
+    transition: all .15s;
+  }
+  .source-tab.active { background: var(--accent); color: var(--bg); font-weight: bold; }
+
+  .file-input-wrap { position: relative; }
+  .file-input-wrap input[type=file] {
+    position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%;
+  }
+  .file-label {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    padding: 8px; border: 1px dashed var(--border); border-radius: 2px;
+    font-family: var(--mono); font-size: .72rem; color: var(--dim);
+    transition: all .15s;
+  }
+  .file-input-wrap:hover .file-label { border-color: var(--accent); color: var(--accent); }
+
+  /* ── FPS chart area ── */
+  .chart-wrap { height: 80px; }
+
+  /* ── Connection status bar ── */
+  .conn-bar {
+    position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+    background: rgba(8,12,16,.85);
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    padding: 5px 14px;
+    font-family: var(--mono); font-size: .7rem; color: var(--dim);
+    letter-spacing: 1px;
+    pointer-events: none;
+    transition: opacity .3s;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- ── Topbar ── -->
+  <header class="topbar">
+    <span class="topbar-brand">V<span>TRACK</span></span>
+    <div class="topbar-divider"></div>
+    <div class="status-pill">
+      <div class="dot" id="status-dot"></div>
+      <span id="status-text">OFFLINE</span>
+    </div>
+    <div class="topbar-right">
+      <span class="badge" id="badge-frame">FRAME —</span>
+      <span class="badge" id="badge-device">CPU</span>
+      <span class="badge">YOLOv8n</span>
+    </div>
+  </header>
+
+  <!-- ── Video viewport ── -->
+  <main class="video-area">
+    <div class="corner-br"></div>
+    <div class="corner-bl"></div>
+    <div class="idle-screen" id="idle-screen">
+      <svg width="56" height="56" viewBox="0 0 56 56" fill="none">
+        <rect x="4" y="4" width="48" height="48" rx="4" stroke="#00e5ff" stroke-width="1.5" stroke-dasharray="4 4"/>
+        <circle cx="28" cy="28" r="10" stroke="#00e5ff" stroke-width="1.5"/>
+        <line x1="28" y1="4" x2="28" y2="14" stroke="#00e5ff" stroke-width="1.5"/>
+        <line x1="28" y1="42" x2="28" y2="52" stroke="#00e5ff" stroke-width="1.5"/>
+        <line x1="4" y1="28" x2="14" y2="28" stroke="#00e5ff" stroke-width="1.5"/>
+        <line x1="42" y1="28" x2="52" y2="28" stroke="#00e5ff" stroke-width="1.5"/>
+      </svg>
+      <span>AWAITING STREAM</span>
+      <span style="font-size:.65rem;color:var(--muted)">PRESS LAUNCH TO BEGIN</span>
+    </div>
+    <img id="stream-img" style="display:none" alt="live stream"/>
+    <div class="conn-bar" id="conn-bar">DISCONNECTED</div>
+  </main>
+
+  <!-- ── Sidebar ── -->
+  <aside class="sidebar">
+
+    <!-- Telemetry -->
+    <div class="section">
+      <div class="section-title">Telemetry</div>
+      <div class="tele-grid">
+        <div class="tele-card">
+          <div class="tele-label">FPS</div>
+          <div class="tele-value good" id="t-fps">—</div>
+        </div>
+        <div class="tele-card">
+          <div class="tele-label">Latency</div>
+          <div class="tele-value" id="t-lat">—<span class="tele-unit">ms</span></div>
+        </div>
+        <div class="tele-card">
+          <div class="tele-label">Trackers</div>
+          <div class="tele-value" id="t-trk">—</div>
+        </div>
+        <div class="tele-card">
+          <div class="tele-label">Frame</div>
+          <div class="tele-value" id="t-frm" style="font-size:1.1rem">—</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- FPS sparkline -->
+    <div class="section">
+      <div class="section-title">FPS History</div>
+      <div class="chart-wrap">
+        <canvas id="fps-chart"></canvas>
+      </div>
+    </div>
+
+    <!-- Live objects -->
+    <div class="section">
+      <div class="section-title">Active Objects</div>
+      <div id="obj-list"><div class="empty-msg">no detections</div></div>
+    </div>
+
+    <!-- Controls -->
+    <div class="section">
+      <div class="section-title">Controls</div>
+      <div class="controls">
+
+        <!-- Source selector -->
+        <div class="source-tabs">
+          <button class="source-tab active" id="tab-webcam" onclick="switchSource('webcam')">WEBCAM</button>
+          <button class="source-tab" id="tab-file" onclick="switchSource('file')">VIDEO FILE</button>
+        </div>
+
+        <div id="file-picker" style="display:none" class="file-input-wrap">
+          <div class="file-label">📁 <span id="file-name">choose .mp4 file</span></div>
+          <input type="file" id="file-input" accept="video/*" onchange="onFileSelect(this)"/>
+        </div>
+
+        <!-- Conf threshold -->
+        <div class="slider-group">
+          <div class="slider-header">Confidence Threshold <span id="conf-val">0.40</span></div>
+          <input type="range" id="conf-slider" min="0" max="100" value="40"
+                 oninput="onConfChange(this.value)"/>
+        </div>
+
+        <!-- Action buttons -->
+        <div class="btn-row">
+          <button class="btn primary" id="btn-launch" onclick="launchStream()">▶ LAUNCH</button>
+          <button class="btn" id="btn-pause" onclick="togglePause()" disabled>⏸ PAUSE</button>
+        </div>
+        <button class="btn danger" id="btn-stop" onclick="stopStream()" disabled>■ STOP STREAM</button>
+
+      </div>
+    </div>
+
+  </aside>
+</div>
+
+<script>
+// ────────────────────────────────────────────────────────────────────────────
+// State
+// ────────────────────────────────────────────────────────────────────────────
+let ws = null;
+let paused = false;
+let currentSource = 'webcam';
+let selectedFilePath = null;
+let confThreshold = 0.40;
+
+const WS_URL = `ws://${location.host}/ws`;
+
+// ────────────────────────────────────────────────────────────────────────────
+// FPS Sparkline chart
+// ────────────────────────────────────────────────────────────────────────────
+const fpsHistory = Array(60).fill(0);
+const fpsChart = new Chart(document.getElementById('fps-chart'), {
+  type: 'line',
+  data: {
+    labels: Array(60).fill(''),
+    datasets: [{
+      data: fpsHistory,
+      borderColor: '#00e5ff',
+      borderWidth: 1.5,
+      fill: true,
+      backgroundColor: 'rgba(0,229,255,.06)',
+      tension: 0.4,
+      pointRadius: 0,
+    }]
+  },
+  options: {
+    animation: false,
+    responsive: true, maintainAspectRatio: false,
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { display: false },
+      y: {
+        min: 0, max: 35,
+        grid: { color: 'rgba(28,42,58,.8)' },
+        ticks: {
+          color: '#3a4a5a', font: { family: "'Share Tech Mono'" }, maxTicksLimit: 4,
+        }
+      }
+    }
+  }
+});
+
+function pushFps(val) {
+  fpsHistory.shift();
+  fpsHistory.push(val);
+  fpsChart.data.datasets[0].data = [...fpsHistory];
+  fpsChart.update('none');
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Class colour helper (mirrors Python logic)
+// ────────────────────────────────────────────────────────────────────────────
+function classColor(name) {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) & 0xFFFFFF;
+  const r = Math.max(80, (h >> 16) & 0xFF);
+  const g = Math.max(80, (h >> 8)  & 0xFF);
+  const b = Math.max(80, h & 0xFF);
+  return `rgb(${r},${g},${b})`;
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// UI updates
+// ────────────────────────────────────────────────────────────────────────────
+function setStatus(state) {
+  const dot  = document.getElementById('status-dot');
+  const txt  = document.getElementById('status-text');
+  const bar  = document.getElementById('conn-bar');
+  dot.className = 'dot ' + (state === 'live' ? 'live' : state === 'paused' ? 'paused' : '');
+  txt.textContent = state.toUpperCase();
+  bar.textContent = state.toUpperCase();
+}
+
+function updateTelemetry(data) {
+  document.getElementById('t-fps').textContent = data.fps;
+  document.getElementById('t-lat').innerHTML   = `${data.latency_ms}<span class="tele-unit">ms</span>`;
+  document.getElementById('t-trk').textContent = data.track_count;
+  document.getElementById('t-frm').textContent = data.frame_num;
+  document.getElementById('badge-frame').textContent = `FRAME ${data.frame_num}`;
+  pushFps(data.fps);
+
+  // colour FPS card
+  const fpsTele = document.getElementById('t-fps');
+  fpsTele.className = 'tele-value ' + (data.fps >= 20 ? 'good' : data.fps >= 10 ? '' : 'warn');
+
+  // object list
+  const list = document.getElementById('obj-list');
+  const counts = data.class_counts || {};
+  const keys = Object.keys(counts);
+  if (keys.length === 0) {
+    list.innerHTML = '<div class="empty-msg">no detections</div>';
+  } else {
+    list.innerHTML = keys.sort().map(k => `
+      <div class="obj-row">
+        <div class="obj-dot" style="background:${classColor(k)}"></div>
+        <span class="obj-name">${k}</span>
+        <span class="obj-count">${counts[k]}</span>
+      </div>`).join('');
+  }
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// WebSocket management
+// ────────────────────────────────────────────────────────────────────────────
+function launchStream() {
+  if (ws) stopStream();
+
+  const img = document.getElementById('stream-img');
+  const idle = document.getElementById('idle-screen');
+
+  ws = new WebSocket(WS_URL);
+  ws.binaryType = 'blob';
+
+  ws.onopen = () => {
+    setStatus('live');
+    idle.style.display = 'none';
+    img.style.display  = 'block';
+    document.getElementById('btn-launch').disabled = true;
+    document.getElementById('btn-pause').disabled  = false;
+    document.getElementById('btn-stop').disabled   = false;
+    // send current conf
+    sendControl({ action: 'set_conf', value: confThreshold });
+  };
+
+  ws.onmessage = (ev) => {
+    const data = JSON.parse(ev.data);
+    if (data.error) { console.error('Server error:', data.error); stopStream(); return; }
+    img.src = 'data:image/jpeg;base64,' + data.frame;
+    updateTelemetry(data);
+  };
+
+  ws.onclose = () => {
+    setStatus('offline');
+    img.style.display  = 'none';
+    idle.style.display = 'flex';
+    document.getElementById('btn-launch').disabled = false;
+    document.getElementById('btn-pause').disabled  = true;
+    document.getElementById('btn-stop').disabled   = true;
+    paused = false;
+    document.getElementById('btn-pause').textContent = '⏸ PAUSE';
+  };
+
+  ws.onerror = (e) => console.error('WS error', e);
+}
+
+function stopStream() {
+  if (ws) { ws.close(); ws = null; }
+}
+
+function togglePause() {
+  paused = !paused;
+  sendControl({ action: 'pause' });
+  const btn = document.getElementById('btn-pause');
+  btn.textContent = paused ? '▶ RESUME' : '⏸ PAUSE';
+  setStatus(paused ? 'paused' : 'live');
+}
+
+function sendControl(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Source switching
+// ────────────────────────────────────────────────────────────────────────────
+function switchSource(src) {
+  currentSource = src;
+  document.getElementById('tab-webcam').classList.toggle('active', src === 'webcam');
+  document.getElementById('tab-file').classList.toggle('active', src === 'file');
+  document.getElementById('file-picker').style.display = src === 'file' ? 'block' : 'none';
+  if (src === 'webcam') {
+    sendControl({ action: 'set_source', value: '0' });
+  }
+}
+
+function onFileSelect(input) {
+  const f = input.files[0];
+  if (!f) return;
+  document.getElementById('file-name').textContent = f.name;
+  // In a real deployment, file would be uploaded to server first.
+  // Here we send the filename for demo purposes.
+  sendControl({ action: 'set_source', value: f.name });
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Confidence slider
+// ────────────────────────────────────────────────────────────────────────────
+function onConfChange(val) {
+  confThreshold = val / 100;
+  document.getElementById('conf-val').textContent = confThreshold.toFixed(2);
+  sendControl({ action: 'set_conf', value: confThreshold });
+}
+</script>
+</body>
+</html>
